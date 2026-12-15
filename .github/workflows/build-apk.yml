@@ -1,0 +1,75 @@
+name: Build patched MadOut2 11.14 APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: ‘Direct download URL of the ORIGINAL com.madout.big-200166.apk (ARM64, 11.14)’
+        required: true
+        default: ‘https://d.apkpure.com/b/APK/com.MadOut.BIG?versionCode=200166’
+      host:
+        description: ‘IPv4 address of your AccountBackend server’
+        required: true
+      port:
+        description: ‘Backend TCP port’
+        required: true
+        default: ‘10118’
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ‘3.12’
+
+      - name: Prepare Android SDK parts and NDK r16b
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ninja-build
+          yes | JAVA_HOME=«$JAVA_HOME_17_X64» «$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager» «platforms;android-28» «build-tools;30.0.3» > /dev/null
+          mkdir -p «$RUNNER_TEMP/sdk/build-tools» «$RUNNER_TEMP/sdk/platforms»
+          cp -r «$ANDROID_SDK_ROOT/build-tools/30.0.3» «$RUNNER_TEMP/sdk/build-tools/«
+          cp -r «$ANDROID_SDK_ROOT/platforms/android-28» «$RUNNER_TEMP/sdk/platforms/«
+          curl -sSL —fail -o «$RUNNER_TEMP/ndk.zip» https://dl.google.com/android/repository/android-ndk-r16b-linux-x86_64.zip
+          unzip -q «$RUNNER_TEMP/ndk.zip» -d «$RUNNER_TEMP»
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ‘8’
+
+      - name: Build payload (ARM64 hooks + dex)
+        run: |
+          python tools/build_payload.py —android-sdk «$RUNNER_TEMP/sdk» —ndk «$RUNNER_TEMP/android-ndk-r16b» —java-home «$JAVA_HOME»
+
+      - name: Download original APK
+        env:
+          APK_URL: ${{ inputs.apk_url }}
+        run: |
+          curl -L —fail —retry 3 -o original.apk «$APK_URL»
+          ls -l original.apk
+          python -c «import zipfile; z=zipfile.ZipFile(‘original.apk’); print(‘zip entries:’, len(z.namelist())); assert ‘lib/arm64-v8a/libil2cpp.so’ in z.namelist(), ‘not an ARM64 APK’»
+
+      - name: Patch APK
+        env:
+          BACKEND_HOST: ${{ inputs.host }}
+          BACKEND_PORT: ${{ inputs.port }}
+        run: |
+          python patch.py original.apk —host «$BACKEND_HOST» —port «$BACKEND_PORT» \
+            —output dist/MadOut-11.14-AccountBackend.apk —drop-armeabi-v7a \
+            —android-sdk «$RUNNER_TEMP/sdk» —java-home «$JAVA_HOME»
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MadOut-11.14-AccountBackend
+          path: |
+            dist/MadOut-11.14-AccountBackend.apk
+            dist/MadOut-11.14-AccountBackend.apk.report.json
+            payload/arm64-v8a/libbackend1018.so
+          retention-days: 1
+          compression-level: 0
